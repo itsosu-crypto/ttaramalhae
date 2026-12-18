@@ -143,12 +143,18 @@ p{margin:0 0 10px}
       <div class="card" style="margin-top:14px">
         <h2>2. 대사 만들기</h2>
         <div class="tabs" role="tablist">
-          <button role="tab" id="tabAuto" aria-selected="true">자동 받아쓰기 (PC)</button>
+          <button role="tab" id="tabAuto" aria-selected="true">자동 받아쓰기</button>
           <button role="tab" id="tabPaste" aria-selected="false">붙여넣기</button>
         </div>
         <div id="paneAuto">
-          <p class="mut">영상을 처음부터 끝까지 재생하면서 이 탭의 소리를 받아써요. PC 크롬이나 엣지에서 되고, 마이크는 필요 없어요.</p>
-          <div class="note">누르면 공유 창이 떠요. <b>"이 탭"</b>을 고르고 <b>"탭 오디오도 공유"</b>를 켜 주세요. 받아쓰는 동안 영상 소리를 끄지 마세요.</div>
+          <div id="autoPc">
+            <p class="mut">영상을 처음부터 끝까지 재생하면서 이 탭의 소리를 받아써요. 마이크는 필요 없어요.</p>
+            <div class="note">누르면 공유 창이 떠요. <b>"이 탭"</b>을 고르고 <b>"탭 오디오도 공유"</b>를 켜 주세요. 받아쓰는 동안 영상 소리를 끄지 마세요.</div>
+          </div>
+          <div id="autoMob" hidden>
+            <p class="mut">영상을 폰 스피커로 처음부터 끝까지 틀고, 그 소리를 폰 마이크로 들어서 받아써요.</p>
+            <div class="note"><b>조용한 곳</b>에서 <b>폰 볼륨을 크게</b> 올려 주세요. 이어폰은 빼 주세요. 처음 한 번은 받아쓰기 모델(약 80MB)을 내려받으니 와이파이를 추천해요.</div>
+          </div>
           <div class="row" style="margin-top:10px">
             <button class="p" id="autoGo">받아쓰기 시작</button>
             <button id="autoStop" hidden>여기까지만</button>

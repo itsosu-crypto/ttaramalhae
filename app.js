@@ -174,10 +174,12 @@ const tab = which => {
 };
 $('#tabAuto').onclick = () => tab('auto'); $('#tabPaste').onclick = () => tab('paste');
 const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform));
-if (isMobile || !navigator.mediaDevices?.getDisplayMedia) {
-  tab('paste');
-  $('#autoGo').disabled = true;
-  setSt($('#autoSt'), '자동 받아쓰기는 PC 크롬·엣지에서만 돼요. 폰에서는 "붙여넣기" 탭을 써 주세요.', 'err');
+const useMic = isMobile || !navigator.mediaDevices?.getDisplayMedia;
+if (useMic) {
+  $('#autoPc').hidden = true; $('#autoMob').hidden = false;
+  $('#autoGo').textContent = '🎤 마이크로 받아쓰기';
+  $('#bigModel').closest('label').hidden = true; // 폰에는 큰 모델이 너무 무거워요
+  if (!navigator.mediaDevices?.getUserMedia) { $('#autoGo').disabled = true; setSt($('#autoSt'), '이 브라우저는 마이크를 쓸 수 없어요. "붙여넣기" 탭을 써 주세요.', 'err'); }
 }
 
 $('#pasteGo').onclick = () => {
@@ -239,28 +241,52 @@ function onExState(s) {
   rec.playing = s === 1;
   if (s === 0) finishRec();
 }
+// 소리를 16kHz 모노로 줄이기 (Whisper 입력)
+function down16k(d, rate) {
+  if (rate === 16000) return new Float32Array(d);
+  const ratio = rate / 16000, n = Math.floor(d.length / ratio), out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = Math.floor(i * ratio), b = Math.min(d.length, Math.floor((i + 1) * ratio));
+    let s = 0; for (let k = a; k < b; k++) s += d[k]; out[i] = s / Math.max(1, b - a);
+  }
+  return out;
+}
 $('#autoGo').onclick = async () => {
   if (!ex.player) return;
   const st = $('#autoSt');
-  let stream;
-  try {
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false }, preferCurrentTab: true, selfBrowserSurface: 'include', systemAudio: 'include' });
-  } catch (e) { return setSt(st, e.name === 'NotAllowedError' ? '공유를 취소했어요. 다시 눌러 "이 탭"을 골라 주세요.' : '이 브라우저에서는 탭 소리를 가져올 수 없어요. PC 크롬이나 엣지에서 열어 주세요.', 'err'); }
-  const at = stream.getAudioTracks()[0];
-  stream.getVideoTracks().forEach(t => t.stop());
-  if (!at) return setSt(st, '소리가 함께 공유되지 않았어요. 공유 창에서 "탭 오디오도 공유"를 켜 주세요.', 'err');
-  const ctx = new AudioContext({ sampleRate: 16000 });
+  let at;
+  if (useMic) {
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true, channelCount: 1 } });
+      at = s.getAudioTracks()[0];
+    } catch (e) { return setSt(st, e.name === 'NotAllowedError' ? '마이크 권한이 꺼져 있어요. 주소창 옆 설정에서 마이크를 허용해 주세요.' : '마이크를 켜지 못했어요: ' + e.message, 'err'); }
+  } else {
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false }, preferCurrentTab: true, selfBrowserSurface: 'include', systemAudio: 'include' });
+    } catch (e) { return setSt(st, e.name === 'NotAllowedError' ? '공유를 취소했어요. 다시 눌러 "이 탭"을 골라 주세요.' : '이 브라우저에서는 탭 소리를 가져올 수 없어요. "붙여넣기" 탭을 써 주세요.', 'err'); }
+    at = stream.getAudioTracks()[0];
+    stream.getVideoTracks().forEach(t => t.stop());
+    if (!at) return setSt(st, '소리가 함께 공유되지 않았어요. 공유 창에서 "탭 오디오도 공유"를 켜 주세요.', 'err');
+  }
+  const ctx = new AudioContext();
+  try { await ctx.resume(); } catch {}
   const src = ctx.createMediaStreamSource(new MediaStream([at]));
   const proc = ctx.createScriptProcessor(4096, 1, 1), mute = ctx.createGain(); mute.gain.value = 0;
-  rec = { ctx, at, proc, bufs: [], len: 0, playing: false };
-  proc.onaudioprocess = ev => { if (rec?.playing) { const d = ev.inputBuffer.getChannelData(0); rec.bufs.push(new Float32Array(d)); rec.len += d.length; } };
+  rec = { ctx, at, proc, bufs: [], len: 0, playing: ex.state === 1 };
+  proc.onaudioprocess = ev => { if (rec?.playing) { const d = down16k(ev.inputBuffer.getChannelData(0), ctx.sampleRate); rec.bufs.push(d); rec.len += d.length; } };
   src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
   at.onended = () => rec && finishRec();
-  ex.player.setPlaybackRate(1); ex.player.unMute(); if (ex.player.getVolume() < 30) ex.player.setVolume(80);
+  ex.player.setPlaybackRate(1); ex.player.unMute(); ex.player.setVolume(100);
   ex.player.seekTo(0, true); ex.player.playVideo();
   $('#autoGo').disabled = true; $('#autoStop').hidden = false;
   setSt(st, '듣는 중… 영상이 끝나면 자동으로 받아쓰기 시작해요.');
-  rec.tick = setInterval(() => rec && setSt(st, `듣는 중… ${fmt(rec.len / 16000)} 녹음됨`), 500);
+  const t0 = Date.now();
+  rec.tick = setInterval(() => {
+    if (!rec) return;
+    if (!rec.len && Date.now() - t0 > 2000) setSt(st, '영상이 시작되지 않았어요. 위 영상의 ▶를 직접 눌러 주세요. 처음부터 재생돼요.');
+    else setSt(st, `듣는 중… ${fmt(rec.len / 16000)} 녹음됨. 영상이 끝나면 자동으로 받아써요.`);
+  }, 500);
 };
 $('#autoStop').onclick = () => finishRec();
 async function finishRec() {
@@ -271,7 +297,7 @@ async function finishRec() {
   const audio = new Float32Array(r.len); let o = 0; r.bufs.forEach(b => { audio.set(b, o); o += b.length; });
   if (r.len < 16000) { $('#autoGo').disabled = false; return setSt($('#autoSt'), '들린 소리가 거의 없어요. 영상 소리를 켜고 다시 해 주세요.', 'err'); }
   const peak = audio.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
-  if (peak < 0.005) { $('#autoGo').disabled = false; return setSt($('#autoSt'), '소리가 비어 있어요. "탭 오디오도 공유"가 켜져 있었는지 확인해 주세요.', 'err'); }
+  if (peak < 0.005) { $('#autoGo').disabled = false; return setSt($('#autoSt'), useMic ? '마이크에 소리가 거의 안 들렸어요. 폰 볼륨을 올리고 다시 해 주세요.' : '소리가 비어 있어요. "탭 오디오도 공유"가 켜져 있었는지 확인해 주세요.', 'err'); }
   try {
     const chunks = await transcribe(audio);
     ex.lines = toSentences(chunks);
