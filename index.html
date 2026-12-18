@@ -92,6 +92,8 @@ p{margin:0 0 10px}
 .dot{width:10px;height:10px;border-radius:50%;background:var(--line)}
 .dot.g{background:var(--ok)}.dot.y{background:var(--warn)}.dot.r{background:var(--bad)}
 .note{font-size:13px;color:var(--mut);background:var(--card);border:1px dashed var(--line);border-radius:12px;padding:10px 12px}
+.chk{display:flex;align-items:center;gap:8px;min-height:44px}
+.chk input{width:20px;height:20px;padding:0;margin:0;flex:none}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -141,8 +143,8 @@ p{margin:0 0 10px}
       <div class="card" style="margin-top:14px">
         <h2>2. 대사 만들기</h2>
         <div class="tabs" role="tablist">
-          <button role="tab" id="tabAuto" aria-selected="true">자동 받아쓰기</button>
-          <button role="tab" id="tabPaste" aria-selected="false">스크립트 붙여넣기</button>
+          <button role="tab" id="tabAuto" aria-selected="true">자동 받아쓰기 (PC)</button>
+          <button role="tab" id="tabPaste" aria-selected="false">붙여넣기</button>
         </div>
         <div id="paneAuto">
           <p class="mut">영상을 처음부터 끝까지 재생하면서 이 탭의 소리를 받아써요. PC 크롬이나 엣지에서 되고, 마이크는 필요 없어요.</p>
@@ -150,13 +152,13 @@ p{margin:0 0 10px}
           <div class="row" style="margin-top:10px">
             <button class="p" id="autoGo">받아쓰기 시작</button>
             <button id="autoStop" hidden>여기까지만</button>
-            <label class="mut row" style="gap:6px"><input type="checkbox" id="bigModel" style="width:auto"> 더 정확한 모델 (처음 받는 데 오래 걸려요)</label>
+            <label class="chk mut"><input type="checkbox" id="bigModel"> 더 정확한 모델 (처음 받는 데 오래 걸려요)</label>
           </div>
           <div class="bar" id="autoBarW" hidden><i id="autoBar"></i></div>
           <div class="status" id="autoSt"></div>
         </div>
         <div id="panePaste" hidden>
-          <p class="mut">유튜브에서 영상 아래 <b>⋯ → 스크립트 표시</b>를 눌러 나온 내용을 통째로 복사해 붙여 넣으세요. 시간 표시(0:03 같은)가 있으면 장면이 자동으로 맞춰져요.</p>
+          <p class="mut">유튜브 영상 설명의 <b>스크립트 표시</b> 내용을 통째로 복사해 붙여 넣으세요. 시간 표시(0:03 같은)가 있으면 장면이 자동으로 맞춰져요. 스크립트가 없는 영상(쇼츠에 많아요)은 들리는 대사를 한 줄에 한 문장씩 직접 적어도 돼요.</p>
           <textarea id="pasteIn" placeholder="0:00&#10;Have you ever watched Titanic again?&#10;0:03&#10;..."></textarea>
           <div class="row" style="margin-top:10px"><button class="p" id="pasteGo">문장 만들기</button></div>
           <div class="status" id="pasteSt"></div>

@@ -173,7 +173,12 @@ const tab = which => {
   $('#paneAuto').hidden = which !== 'auto'; $('#panePaste').hidden = which !== 'paste';
 };
 $('#tabAuto').onclick = () => tab('auto'); $('#tabPaste').onclick = () => tab('paste');
-if (!navigator.mediaDevices?.getDisplayMedia) tab('paste');
+const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform));
+if (isMobile || !navigator.mediaDevices?.getDisplayMedia) {
+  tab('paste');
+  $('#autoGo').disabled = true;
+  setSt($('#autoSt'), '자동 받아쓰기는 PC 크롬·엣지에서만 돼요. 폰에서는 "붙여넣기" 탭을 써 주세요.', 'err');
+}
 
 $('#pasteGo').onclick = () => {
   const segs = parsePasted($('#pasteIn').value);
@@ -240,7 +245,7 @@ $('#autoGo').onclick = async () => {
   let stream;
   try {
     stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false }, preferCurrentTab: true, selfBrowserSurface: 'include', systemAudio: 'include' });
-  } catch (e) { return setSt(st, '공유를 취소했어요. 다시 눌러 "이 탭"을 골라 주세요.', 'err'); }
+  } catch (e) { return setSt(st, e.name === 'NotAllowedError' ? '공유를 취소했어요. 다시 눌러 "이 탭"을 골라 주세요.' : '이 브라우저에서는 탭 소리를 가져올 수 없어요. PC 크롬이나 엣지에서 열어 주세요.', 'err'); }
   const at = stream.getAudioTracks()[0];
   stream.getVideoTracks().forEach(t => t.stop());
   if (!at) return setSt(st, '소리가 함께 공유되지 않았어요. 공유 창에서 "탭 오디오도 공유"를 켜 주세요.', 'err');
