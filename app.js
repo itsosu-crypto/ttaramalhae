@@ -1,0 +1,416 @@
+// 따라말해 — 유튜브 대사 쉐도잉 연습
+{
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = t => { t = Math.max(0, t || 0); const m = Math.floor(t / 60), s = t - m * 60; return m + ':' + s.toFixed(1).padStart(4, '0'); };
+const setSt = (el, msg, cls = '') => { el.textContent = msg; el.className = 'status ' + cls; };
+
+/* ---------- storage ---------- */
+const KEY = 'ttm.v1';
+const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || { videos: {} }; } catch { return { videos: {} }; } };
+const save = db => { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch {} };
+let db = load();
+
+/* ---------- youtube ---------- */
+const parseId = u => {
+  u = (u || '').trim();
+  if (/^[\w-]{11}$/.test(u)) return u;
+  const m = u.match(/(?:youtu\.be\/|[?&]v=|\/shorts\/|\/embed\/|\/live\/)([\w-]{11})/);
+  return m ? m[1] : null;
+};
+let ytReady;
+const ytApi = () => ytReady || (ytReady = new Promise(res => {
+  window.onYouTubeIframeAPIReady = () => res(window.YT);
+  const s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; document.head.appendChild(s);
+}));
+async function makePlayer(elId, vid, onState) {
+  const YT = await ytApi();
+  return new Promise(res => {
+    const p = new YT.Player(elId, {
+      videoId: vid,
+      playerVars: { playsinline: 1, rel: 0, modestbranding: 1, cc_load_policy: 0 },
+      events: { onReady: () => res(p), onStateChange: e => onState && onState(e.data) }
+    });
+  });
+}
+
+/* ---------- transcript parsing ---------- */
+const tsRe = /^(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?:\.\d+)?$/;
+const toSec = m => (+(m[1] || 0)) * 3600 + (+m[2]) * 60 + (+m[3]);
+function parsePasted(txt) {
+  const lines = txt.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const segs = []; let cur = null;
+  for (const l of lines) {
+    const only = l.match(tsRe);
+    const lead = l.match(/^((?:\d{1,2}:)?\d{1,2}:\d{2})\s+(.+)$/);
+    if (only) { cur = { s: toSec(only), t: '' }; segs.push(cur); }
+    else if (lead) { cur = { s: toSec(lead[1].match(tsRe)), t: lead[2] }; segs.push(cur); }
+    else if (/^\d+\s*(초|seconds?|분|minutes?)/.test(l)) continue; // YouTube 접근성 텍스트 ("3초")
+    else if (cur) cur.t += (cur.t ? ' ' : '') + l;
+    else { cur = { s: null, t: l }; segs.push(cur); }
+  }
+  const out = segs.filter(x => x.t.trim()).map(x => ({ s: x.s, t: x.t.replace(/\[[^\]]*\]/g, '').replace(/\s+/g, ' ').trim() })).filter(x => x.t);
+  out.forEach((x, i) => { const n = out[i + 1]; x.e = n && n.s != null ? n.s : (x.s != null ? x.s + 4 : null); });
+  return out;
+}
+// 짧은 조각들을 문장 단위로 합치기
+function toSentences(chunks) {
+  const out = []; let cur = null;
+  for (const c of chunks) {
+    const t = c.t.trim(); if (!t) continue;
+    if (!cur) cur = { s: c.s, e: c.e, t };
+    else { cur.t += ' ' + t; cur.e = c.e; }
+    const words = cur.t.split(/\s+/).length;
+    if (/[.?!]["')\]]?$/.test(cur.t) || words >= 18) { out.push(cur); cur = null; }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/* ---------- scoring ---------- */
+const NUM = ['zero','one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve','thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen','twenty'];
+const CONTR = { "i'm":"i am","you're":"you are","we're":"we are","they're":"they are","he's":"he is","she's":"she is","it's":"it is","that's":"that is","what's":"what is","there's":"there is","let's":"let us","don't":"do not","doesn't":"does not","didn't":"did not","can't":"can not","cannot":"can not","won't":"will not","isn't":"is not","aren't":"are not","wasn't":"was not","weren't":"were not","haven't":"have not","hasn't":"has not","i've":"i have","you've":"you have","we've":"we have","i'll":"i will","you'll":"you will","i'd":"i would","you'd":"you would","gonna":"going to","wanna":"want to","gotta":"got to","ok":"okay"};
+function norm(s) {
+  const toks = s.toLowerCase().replace(/[’‘`]/g, "'").replace(/[^a-z0-9' ]+/g, ' ').split(/\s+/).filter(Boolean);
+  const out = [];
+  toks.forEach((w, i) => {
+    w = w.replace(/^'+|'+$/g, '');
+    if (/^\d+$/.test(w) && +w <= 20) w = NUM[+w];
+    if (CONTR[w]) out.push(...CONTR[w].split(' ').map(x => [x, i]));
+    else if (w) out.push([w, i]);
+  });
+  return out; // [normalized word, index of original token]
+}
+// LCS 정렬: 원문 단어 중 맞게 말한 것 표시
+function compare(target, said) {
+  const disp = target.split(/\s+/).filter(Boolean);
+  const T = [];
+  disp.forEach((w, i) => norm(w).forEach(([n]) => T.push([n, i])));
+  const S = norm(said).map(x => x[0]);
+  const n = T.length, m = S.length, L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+    L[i][j] = T[i][0] === S[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const hit = new Set(); let i = 0, j = 0;
+  while (i < n && j < m) { if (T[i][0] === S[j]) { hit.add(i); i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++; }
+  const okDisp = disp.map(() => true);
+  T.forEach(([, di], k) => { if (!hit.has(k)) okDisp[di] = false; });
+  const score = n ? Math.round(hit.size / n * 100) : 0;
+  return { disp, okDisp, score };
+}
+
+/* ---------- share link (QR) ---------- */
+const b64u = bytes => { let s = ''; bytes.forEach(b => s += String.fromCharCode(b)); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+const unb64u = s => { s = s.replace(/-/g, '+').replace(/_/g, '/'); const bin = atob(s); return Uint8Array.from(bin, c => c.charCodeAt(0)); };
+async function pack(obj) {
+  const raw = new TextEncoder().encode(JSON.stringify(obj));
+  if ('CompressionStream' in window) {
+    const buf = await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer();
+    return 'p=' + b64u(new Uint8Array(buf));
+  }
+  return 'j=' + b64u(raw);
+}
+async function unpack(h) {
+  const [k, v] = [h.slice(0, 1), h.slice(2)];
+  let bytes = unb64u(v);
+  if (k === 'p') bytes = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+const compact = v => ({ i: v.id, n: v.title || '', h: v.short ? 1 : 0, l: v.lines.map(x => [Math.round(x.s * 10) / 10, Math.round(x.e * 10) / 10, x.t]) });
+const expand = o => ({ id: o.i, title: o.n, short: !!o.h, lines: o.l.map(([s, e, t]) => ({ s, e, t })), added: Date.now() });
+const baseUrl = () => location.href.split('#')[0];
+
+/* ---------- views ---------- */
+const views = ['home', 'extract', 'scan', 'practice'];
+function show(v) { views.forEach(x => $('#v-' + x).hidden = x !== v); scrollTo(0, 0); }
+async function route() {
+  const h = location.hash.slice(1);
+  if (/^[pj]=/.test(h)) {
+    try {
+      const v = expand(await unpack(h));
+      const old = db.videos[v.id];
+      if (old) v.lines.forEach((x, i) => { const o = old.lines[i]; if (o && o.t === x.t) x.best = o.best; });
+      db.videos[v.id] = v; save(db);
+      history.replaceState(null, '', '#practice-' + v.id);
+      return openPractice(v.id);
+    } catch (e) { console.error(e); alertBox('링크가 잘렸거나 잘못됐어요. PC에서 QR을 다시 만들어 주세요.'); location.hash = 'home'; return; }
+  }
+  if (h.startsWith('practice-')) return openPractice(h.slice(9));
+  if (h === 'extract') return show('extract');
+  if (h === 'scan') return show('scan');
+  renderSaved(); show('home');
+}
+function alertBox(msg) { const d = document.createElement('div'); d.className = 'card'; d.style.borderColor = 'var(--bad)'; d.textContent = msg; $('main').prepend(d); setTimeout(() => d.remove(), 6000); }
+addEventListener('hashchange', route);
+
+function renderSaved() {
+  const vs = Object.values(db.videos).sort((a, b) => (b.added || 0) - (a.added || 0));
+  $('#savedList').innerHTML = vs.length ? vs.map(v => {
+    const done = v.lines.filter(x => x.best != null), avg = done.length ? Math.round(done.reduce((a, x) => a + x.best, 0) / done.length) : null;
+    return `<a href="#practice-${esc(v.id)}"><span class="t">${esc(v.title || v.id)}</span><span class="pill">${done.length}/${v.lines.length}${avg != null ? ' · ' + avg + '점' : ''}</span></a>`;
+  }).join('') : '<p class="mut">아직 없어요. PC에서 대사를 뽑아 QR로 보내면 여기에 쌓여요.</p>';
+}
+$('#goExtract').onclick = () => location.hash = 'extract';
+$('#goScan').onclick = () => location.hash = 'scan';
+
+/* ---------- EXTRACT ---------- */
+let ex = { id: null, title: '', lines: [], player: null, state: -1 };
+$('#ytLoad').onclick = async () => {
+  const id = parseId($('#ytUrl').value);
+  if (!id) return setSt($('#ytSt'), '유튜브 링크를 알아보지 못했어요. 주소를 다시 확인해 주세요.', 'err');
+  setSt($('#ytSt'), '불러오는 중…');
+  const isShort = /\/shorts\//.test($('#ytUrl').value);
+  $('#exWrap').classList.toggle('v', isShort);
+  $('#exBody').hidden = false;
+  if (ex.player) { ex.player.cueVideoById(id); }
+  else ex.player = await makePlayer('exPlayer', id, s => { ex.state = s; onExState(s); });
+  ex.id = id; ex.short = isShort; ex.lines = [];
+  setTimeout(() => { try { ex.title = ex.player.getVideoData().title || ''; } catch {} setSt($('#ytSt'), ex.title ? '불러왔어요: ' + ex.title : '불러왔어요.', 'ok'); }, 800);
+  const prev = db.videos[id];
+  if (prev) { ex.lines = prev.lines.map(x => ({ ...x })); renderEdit(); }
+};
+const tab = which => {
+  $('#tabAuto').setAttribute('aria-selected', which === 'auto'); $('#tabPaste').setAttribute('aria-selected', which === 'paste');
+  $('#paneAuto').hidden = which !== 'auto'; $('#panePaste').hidden = which !== 'paste';
+};
+$('#tabAuto').onclick = () => tab('auto'); $('#tabPaste').onclick = () => tab('paste');
+if (!navigator.mediaDevices?.getDisplayMedia) tab('paste');
+
+$('#pasteGo').onclick = () => {
+  const segs = parsePasted($('#pasteIn').value);
+  if (!segs.length) return setSt($('#pasteSt'), '붙여 넣은 내용이 없어요.', 'err');
+  const timed = segs.every(x => x.s != null);
+  let lines;
+  if (timed) lines = toSentences(segs);
+  else { // 시간 정보가 없으면 문장으로 나누고 영상 길이에 고르게 배치
+    const sents = segs.map(x => x.t).join(' ').match(/[^.?!]+[.?!]*["')]?/g).map(s => s.trim()).filter(Boolean);
+    const dur = ex.player?.getDuration?.() || sents.length * 3;
+    lines = sents.map((t, i) => ({ s: dur * i / sents.length, e: dur * (i + 1) / sents.length, t }));
+  }
+  ex.lines = lines;
+  setSt($('#pasteSt'), `${lines.length}문장을 만들었어요.` + (timed ? '' : ' 시간 표시가 없어서 장면을 대략 나눴어요. ▶로 듣고 ±로 맞춰 주세요.'), 'ok');
+  renderEdit();
+};
+
+function renderEdit() {
+  $('#editCard').hidden = $('#sendCard').hidden = !ex.lines.length;
+  $('#qrBox').hidden = true;
+  $('#editList').innerHTML = ex.lines.map((x, i) => `<li data-i="${i}">
+    <span class="tm"><button data-a="m" aria-label="0.5초 앞으로">−</button><span>${fmt(x.s)}</span><button data-a="p" aria-label="0.5초 뒤로">+</button></span>
+    <input id="ln${i}" value="${esc(x.t)}" aria-label="문장 ${i + 1}">
+    <span class="row" style="gap:4px;flex-wrap:nowrap"><button class="ib" data-a="play" aria-label="듣기">▶</button><button class="ib" data-a="del" aria-label="삭제">✕</button></span></li>`).join('');
+}
+$('#editList').addEventListener('input', e => { const li = e.target.closest('li'); if (li) ex.lines[+li.dataset.i].t = e.target.value; });
+$('#editList').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const i = +b.closest('li').dataset.i, x = ex.lines[i];
+  if (b.dataset.a === 'del') { ex.lines.splice(i, 1); return renderEdit(); }
+  if (b.dataset.a === 'play') return playSeg(ex.player, x.s, x.e);
+  const d = b.dataset.a === 'm' ? -0.5 : 0.5;
+  x.s = Math.max(0, x.s + d); if (i > 0) ex.lines[i - 1].e = x.s;
+  renderEdit();
+});
+$('#addLine').onclick = () => { const last = ex.lines[ex.lines.length - 1]; const s = last ? last.e : 0; ex.lines.push({ s, e: s + 3, t: '' }); renderEdit(); $('#ln' + (ex.lines.length - 1)).focus(); };
+
+// 구간 재생: 시작에서 재생하고 끝에서 멈춤
+let segTimer = null;
+function playSeg(p, s, e, rate = 1, times = 1) {
+  if (!p) return;
+  clearInterval(segTimer);
+  p.setPlaybackRate(rate); p.seekTo(s, true); p.playVideo();
+  let n = times;
+  segTimer = setInterval(() => {
+    const t = p.getCurrentTime?.() || 0;
+    if (t >= e - 0.05) {
+      if (--n > 0) { p.seekTo(s, true); p.playVideo(); }
+      else { p.pauseVideo(); clearInterval(segTimer); p.setPlaybackRate(1); }
+    }
+  }, 60);
+}
+
+/* --- 자동 받아쓰기: 탭 소리 캡처 + 브라우저 안 Whisper --- */
+let rec = null;
+function onExState(s) {
+  if (!rec) return;
+  rec.playing = s === 1;
+  if (s === 0) finishRec();
+}
+$('#autoGo').onclick = async () => {
+  if (!ex.player) return;
+  const st = $('#autoSt');
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false }, preferCurrentTab: true, selfBrowserSurface: 'include', systemAudio: 'include' });
+  } catch (e) { return setSt(st, '공유를 취소했어요. 다시 눌러 "이 탭"을 골라 주세요.', 'err'); }
+  const at = stream.getAudioTracks()[0];
+  stream.getVideoTracks().forEach(t => t.stop());
+  if (!at) return setSt(st, '소리가 함께 공유되지 않았어요. 공유 창에서 "탭 오디오도 공유"를 켜 주세요.', 'err');
+  const ctx = new AudioContext({ sampleRate: 16000 });
+  const src = ctx.createMediaStreamSource(new MediaStream([at]));
+  const proc = ctx.createScriptProcessor(4096, 1, 1), mute = ctx.createGain(); mute.gain.value = 0;
+  rec = { ctx, at, proc, bufs: [], len: 0, playing: false };
+  proc.onaudioprocess = ev => { if (rec?.playing) { const d = ev.inputBuffer.getChannelData(0); rec.bufs.push(new Float32Array(d)); rec.len += d.length; } };
+  src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
+  at.onended = () => rec && finishRec();
+  ex.player.setPlaybackRate(1); ex.player.unMute(); if (ex.player.getVolume() < 30) ex.player.setVolume(80);
+  ex.player.seekTo(0, true); ex.player.playVideo();
+  $('#autoGo').disabled = true; $('#autoStop').hidden = false;
+  setSt(st, '듣는 중… 영상이 끝나면 자동으로 받아쓰기 시작해요.');
+  rec.tick = setInterval(() => rec && setSt(st, `듣는 중… ${fmt(rec.len / 16000)} 녹음됨`), 500);
+};
+$('#autoStop').onclick = () => finishRec();
+async function finishRec() {
+  const r = rec; if (!r) return; rec = null;
+  clearInterval(r.tick); try { ex.player.pauseVideo(); } catch {}
+  r.at.stop(); r.proc.disconnect(); r.ctx.close();
+  $('#autoStop').hidden = true;
+  const audio = new Float32Array(r.len); let o = 0; r.bufs.forEach(b => { audio.set(b, o); o += b.length; });
+  if (r.len < 16000) { $('#autoGo').disabled = false; return setSt($('#autoSt'), '들린 소리가 거의 없어요. 영상 소리를 켜고 다시 해 주세요.', 'err'); }
+  const peak = audio.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+  if (peak < 0.005) { $('#autoGo').disabled = false; return setSt($('#autoSt'), '소리가 비어 있어요. "탭 오디오도 공유"가 켜져 있었는지 확인해 주세요.', 'err'); }
+  try {
+    const chunks = await transcribe(audio);
+    ex.lines = toSentences(chunks);
+    setSt($('#autoSt'), `${ex.lines.length}문장을 받아썼어요. 아래에서 확인해 주세요.`, 'ok');
+    renderEdit();
+  } catch (e) { console.error(e); setSt($('#autoSt'), '받아쓰기에 실패했어요: ' + (e.message || e), 'err'); }
+  $('#autoGo').disabled = false; $('#autoBarW').hidden = true;
+}
+let worker = null;
+function transcribe(audio) {
+  const st = $('#autoSt'), bar = $('#autoBar');
+  $('#autoBarW').hidden = false; bar.style.width = '0%';
+  const model = $('#bigModel').checked ? 'Xenova/whisper-small.en' : 'Xenova/whisper-base.en';
+  worker = worker || new Worker('whisper-worker.js', { type: 'module' });
+  return new Promise((res, rej) => {
+    const files = {};
+    worker.onmessage = ({ data: m }) => {
+      if (m.type === 'progress') {
+        files[m.file] = [m.loaded || 0, m.total || 0];
+        const [l, t] = Object.values(files).reduce((a, [x, y]) => [a[0] + x, a[1] + y], [0, 0]);
+        bar.style.width = (t ? l / t * 100 : 0) + '%';
+        setSt(st, `받아쓰기 모델 내려받는 중… ${(l / 1048576).toFixed(0)} / ${(t / 1048576).toFixed(0)} MB (처음 한 번만)`);
+      } else if (m.type === 'ready') { setSt(st, '받아쓰는 중… 영상 길이에 따라 수십 초 걸려요.'); bar.style.width = '100%'; }
+      else if (m.type === 'done') res(m.chunks);
+      else if (m.type === 'error') rej(new Error(m.message));
+    };
+    worker.onerror = e => rej(new Error(e.message || '작업자 오류'));
+    worker.postMessage({ audio, model }, [audio.buffer]);
+  });
+}
+
+/* --- 저장 / QR --- */
+function collectEx() {
+  const lines = ex.lines.map(x => ({ s: x.s, e: x.e, t: x.t.trim() })).filter(x => x.t);
+  try { ex.title = ex.player.getVideoData().title || ex.title; } catch {}
+  const old = db.videos[ex.id];
+  lines.forEach((x, i) => { const o = old?.lines[i]; if (o && o.t === x.t) x.best = o.best; });
+  return { id: ex.id, title: ex.title, short: !!ex.short, lines, added: Date.now() };
+}
+$('#makeQr').onclick = async () => {
+  const v = collectEx(); if (!v.lines.length) return;
+  db.videos[v.id] = v; save(db);
+  const url = baseUrl() + '#' + await pack(compact(v));
+  ex.link = url;
+  const box = $('#qrBox');
+  if (url.length > 2300) { box.hidden = true; return setSt($('#sendSt'), `대사가 길어서 QR 하나에 다 담기지 않아요 (${url.length}자). "링크 복사"로 보내 주세요.`, 'err'); }
+  const qr = qrcode(0, url.length > 1200 ? 'L' : 'M'); qr.addData(url); qr.make();
+  box.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+  box.hidden = false;
+  setSt($('#sendSt'), '폰 카메라로 QR을 비추고 뜨는 링크를 누르세요. 이 PC에도 저장했어요.', 'ok');
+};
+$('#copyLink').onclick = async () => {
+  const v = collectEx(); if (!v.lines.length) return;
+  db.videos[v.id] = v; save(db);
+  const url = baseUrl() + '#' + await pack(compact(v));
+  try { await navigator.clipboard.writeText(url); setSt($('#sendSt'), '링크를 복사했어요. 카카오톡 "나에게 보내기" 등으로 폰에 보내세요.', 'ok'); }
+  catch { setSt($('#sendSt'), '복사가 막혔어요. 아래 링크를 길게 눌러 복사하세요: ' + url, 'err'); }
+};
+$('#practiceHere').onclick = () => { const v = collectEx(); if (!v.lines.length) return; db.videos[v.id] = v; save(db); location.hash = 'practice-' + v.id; };
+
+/* ---------- PRACTICE ---------- */
+let pr = { v: null, i: 0, player: null, pid: null };
+async function openPractice(id) {
+  const v = db.videos[id];
+  if (!v) { location.hash = 'home'; return; }
+  show('practice');
+  pr.v = v; pr.i = Math.max(0, v.lines.findIndex(x => x.best == null)); if (pr.i < 0) pr.i = 0;
+  $('#prTitle').textContent = v.title || '';
+  if (!pr.player) pr.player = await makePlayer('prPlayer', id);
+  else if (pr.pid !== id) pr.player.cueVideoById(id);
+  pr.pid = id;
+  // 쇼츠는 세로 화면
+  $('#prWrap').classList.toggle('v', !!v.short);
+  renderPr();
+}
+function renderPr(result) {
+  const v = pr.v, x = v.lines[pr.i];
+  $('#prPos').textContent = `${pr.i + 1} / ${v.lines.length}`;
+  if (result) {
+    $('#prSent').innerHTML = result.disp.map((w, k) => `<span class="w ${result.okDisp[k] ? 'ok' : 'no'}">${esc(w)}</span>`).join(' ');
+  } else $('#prSent').textContent = x.t;
+  $('#prRes').hidden = !result;
+  $('#prPrev').disabled = pr.i === 0;
+  $('#prNext').textContent = pr.i === v.lines.length - 1 ? '처음으로 ↺' : '다음 →';
+  $('#prList').innerHTML = v.lines.map((l, k) => {
+    const c = l.best == null ? '' : l.best >= 85 ? 'g' : l.best >= 60 ? 'y' : 'r';
+    return `<li data-k="${k}" class="${k === pr.i ? 'cur' : ''}"><span class="dot ${c}"></span><span class="tx">${esc(l.t)}</span><span class="pill">${l.best == null ? '–' : l.best + '점'}</span></li>`;
+  }).join('');
+}
+const cur = () => pr.v.lines[pr.i];
+$('#prPlay').onclick = () => playSeg(pr.player, cur().s, cur().e);
+$('#prSlow').onclick = () => playSeg(pr.player, cur().s, cur().e, 0.75);
+$('#prLoop').onclick = () => playSeg(pr.player, cur().s, cur().e, 1, 3);
+$('#prPrev').onclick = () => { if (pr.i > 0) { pr.i--; renderPr(); setSt($('#prSt'), ''); } };
+$('#prNext').onclick = () => { pr.i = (pr.i + 1) % pr.v.lines.length; renderPr(); setSt($('#prSt'), ''); playSeg(pr.player, cur().s, cur().e); };
+$('#prList').onclick = e => { const li = e.target.closest('li'); if (!li) return; pr.i = +li.dataset.k; renderPr(); setSt($('#prSt'), ''); playSeg(pr.player, cur().s, cur().e); scrollTo({ top: 0, behavior: 'smooth' }); };
+$('#prDel').onclick = () => {
+  const b = $('#prDel');
+  if (b.dataset.sure) { delete db.videos[pr.v.id]; save(db); location.hash = 'home'; return; }
+  b.dataset.sure = 1; b.textContent = '정말 삭제할까요? 한 번 더 누르세요'; setTimeout(() => { delete b.dataset.sure; b.textContent = '이 영상 삭제'; }, 4000);
+};
+
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let srOn = null;
+$('#prMic').onclick = () => {
+  const st = $('#prSt'), btn = $('#prMic');
+  if (!SR) return setSt(st, '이 브라우저는 음성 인식을 지원하지 않아요. 폰의 크롬(안드로이드)이나 사파리(아이폰)에서 열어 주세요.', 'err');
+  if (srOn) { srOn.stop(); return; }
+  clearInterval(segTimer); try { pr.player.pauseVideo(); } catch {}
+  const r = new SR(); srOn = r;
+  r.lang = 'en-US'; r.interimResults = true; r.maxAlternatives = 3; r.continuous = false;
+  let finals = [], interim = '';
+  r.onstart = () => { btn.classList.add('on'); btn.textContent = '듣고 있어요… (다 말하면 누르기)'; setSt(st, ''); };
+  r.onresult = e => {
+    interim = '';
+    for (let k = e.resultIndex; k < e.results.length; k++) {
+      const res = e.results[k];
+      if (res.isFinal) finals.push([...res].map(a => a.transcript));
+      else interim += res[0].transcript;
+    }
+    $('#prRes').hidden = false; $('#prScore').textContent = '…'; $('#prHeard').textContent = (finals.map(f => f[0]).join(' ') + ' ' + interim).trim();
+  };
+  r.onerror = e => {
+    const m = { 'not-allowed': '마이크 권한이 꺼져 있어요. 주소창의 설정에서 마이크를 허용해 주세요.', 'no-speech': '소리가 들리지 않았어요. 다시 눌러 말해 보세요.', 'network': '음성 인식에 인터넷 연결이 필요해요.', 'audio-capture': '마이크를 찾지 못했어요.' }[e.error];
+    setSt(st, m || '음성 인식 오류: ' + e.error, 'err');
+  };
+  r.onend = () => {
+    srOn = null; btn.classList.remove('on'); btn.textContent = '🎤 따라 말하기';
+    // 여러 후보 중 가장 점수가 높은 조합 고르기
+    let cands = [''];
+    finals.forEach(alts => { cands = cands.flatMap(c => alts.map(a => (c + ' ' + a).trim())).slice(0, 9); });
+    if (!finals.length && interim) cands = [interim];
+    if (!cands[0]) { $('#prRes').hidden = true; return; }
+    let best = null;
+    cands.forEach(c => { const res = compare(cur().t, c); if (!best || res.score > best.score) best = { ...res, heard: c }; });
+    const x = cur(); x.best = Math.max(x.best ?? 0, best.score); save(db);
+    renderPr(best);
+    $('#prScore').textContent = best.score + '점'; $('#prScore').style.color = best.score >= 85 ? 'var(--ok)' : best.score >= 60 ? 'var(--warn)' : 'var(--bad)';
+    $('#prHeard').textContent = best.heard;
+    const miss = best.disp.filter((w, k) => !best.okDisp[k]);
+    $('#prTip').textContent = best.score === 100 ? '완벽해요!' : miss.length ? '빨간 단어를 다시 들어 보세요: ' + miss.slice(0, 4).join(', ') : '';
+  };
+  try { r.start(); } catch (e) { srOn = null; setSt(st, '음성 인식을 시작하지 못했어요. 다시 눌러 주세요.', 'err'); }
+};
+
+route();
+}
