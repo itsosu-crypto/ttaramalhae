@@ -85,7 +85,8 @@ function norm(s) {
 function compare(target, said) {
   const disp = target.split(/\s+/).filter(Boolean);
   const T = [];
-  disp.forEach((w, i) => norm(w).forEach(([n]) => T.push([n, i])));
+  const FILL = /^(u+m+|u+h+|e+r+m*|h+m+|a+h+|o+h+|m+h*m+)$/; // 음, 어 같은 군말은 채점에서 빼요
+  disp.forEach((w, i) => norm(w).forEach(([n]) => { if (!FILL.test(n)) T.push([n, i]); }));
   const S = norm(said).map(x => x[0]);
   const n = T.length, m = S.length, L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
   for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
@@ -401,47 +402,71 @@ $('#prDel').onclick = () => {
 };
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let srOn = null;
-$('#prMic').onclick = () => {
-  const st = $('#prSt'), btn = $('#prMic');
+// 따라 말하기: 매번 새 인식기를 만들고, 끝 신호가 안 와도 스스로 마무리해요
+let sr = null; // { r, finals, interim, done, timers }
+function micUi(on) { const b = $('#prMic'); b.classList.toggle('on', on); b.textContent = on ? '듣고 있어요… 다 말하면 누르기' : '🎤 따라 말하기'; }
+function finishSr(s) {
+  if (!s || s.done) return;
+  s.done = true; s.timers.forEach(clearTimeout);
+  try { s.r.abort(); } catch {}
+  if (sr === s) sr = null;
+  micUi(false);
+  let cands = [''];
+  s.finals.forEach(alts => { cands = cands.flatMap(c => alts.map(a => (c + ' ' + a).trim())).slice(0, 9); });
+  if (s.interim) cands = cands.map(c => (c + ' ' + s.interim).trim());
+  if (!cands[0]) { $('#prRes').hidden = true; if (!s.err) setSt($('#prSt'), '말소리를 못 들었어요. 다시 눌러서 말해 보세요.', 'err'); return; }
+  let best = null;
+  cands.forEach(c => { const res = compare(cur().t, c); if (!best || res.score > best.score) best = { ...res, heard: c }; });
+  const x = cur(); x.best = Math.max(x.best ?? 0, best.score); save(db);
+  renderPr(best); setSt($('#prSt'), '');
+  $('#prScore').textContent = best.score + '점'; $('#prScore').style.color = best.score >= 85 ? 'var(--ok)' : best.score >= 60 ? 'var(--warn)' : 'var(--bad)';
+  $('#prHeard').textContent = best.heard;
+  const miss = best.disp.filter((w, k) => !best.okDisp[k]);
+  $('#prTip').textContent = best.score === 100 ? '완벽해요!' : miss.length ? '빨간 단어를 다시 들어 보세요: ' + miss.slice(0, 4).join(', ') : '';
+}
+$('#prMic').onclick = async () => {
+  const st = $('#prSt');
   if (!SR) return setSt(st, '이 브라우저는 음성 인식을 지원하지 않아요. 폰의 크롬(안드로이드)이나 사파리(아이폰)에서 열어 주세요.', 'err');
-  if (srOn) { srOn.stop(); return; }
+  if (sr) { // 듣는 중에 누르면 멈추고 채점
+    const s = sr; try { s.r.stop(); } catch {}
+    s.timers.push(setTimeout(() => finishSr(s), 1200)); // 끝 신호가 안 오면 직접 마무리
+    return;
+  }
   clearInterval(segTimer); try { pr.player.pauseVideo(); } catch {}
-  const r = new SR(); srOn = r;
+  renderPr(); $('#prRes').hidden = true; setSt(st, '');
+  micUi(true);
+  await new Promise(r => setTimeout(r, 300)); // 영상 소리가 멈춘 뒤에 듣기 시작
+  const r = new SR();
+  const s = { r, finals: [], interim: '', done: false, timers: [], err: null };
+  sr = s;
   r.lang = 'en-US'; r.interimResults = true; r.maxAlternatives = 3; r.continuous = false;
-  let finals = [], interim = '';
-  r.onstart = () => { btn.classList.add('on'); btn.textContent = '듣고 있어요… (다 말하면 누르기)'; setSt(st, ''); };
   r.onresult = e => {
-    interim = '';
+    s.interim = '';
     for (let k = e.resultIndex; k < e.results.length; k++) {
       const res = e.results[k];
-      if (res.isFinal) finals.push([...res].map(a => a.transcript));
-      else interim += res[0].transcript;
+      if (res.isFinal) s.finals.push([...res].map(a => a.transcript));
+      else s.interim += res[0].transcript;
     }
-    $('#prRes').hidden = false; $('#prScore').textContent = '…'; $('#prHeard').textContent = (finals.map(f => f[0]).join(' ') + ' ' + interim).trim();
+    $('#prRes').hidden = false; $('#prScore').textContent = '…'; $('#prScore').style.color = '';
+    $('#prHeard').textContent = (s.finals.map(f => f[0]).join(' ') + ' ' + s.interim).trim(); $('#prTip').textContent = '';
   };
   r.onerror = e => {
-    const m = { 'not-allowed': '마이크 권한이 꺼져 있어요. 주소창의 설정에서 마이크를 허용해 주세요.', 'no-speech': '소리가 들리지 않았어요. 다시 눌러 말해 보세요.', 'network': '음성 인식에 인터넷 연결이 필요해요.', 'audio-capture': '마이크를 찾지 못했어요.' }[e.error];
+    if (e.error === 'aborted') return;
+    s.err = e.error;
+    const m = { 'not-allowed': '마이크 권한이 꺼져 있어요. 주소창 옆 설정에서 마이크를 허용해 주세요.', 'no-speech': '말소리를 못 들었어요. 다시 눌러서 말해 보세요.', 'network': '음성 인식에 인터넷 연결이 필요해요.', 'audio-capture': '마이크를 쓰지 못했어요. 다른 앱이 마이크를 쓰고 있지 않은지 확인해 주세요.', 'busy': '음성 인식이 아직 바빠요. 잠시 뒤 다시 눌러 주세요.' }[e.error];
     setSt(st, m || '음성 인식 오류: ' + e.error, 'err');
   };
-  r.onend = () => {
-    srOn = null; btn.classList.remove('on'); btn.textContent = '🎤 따라 말하기';
-    // 여러 후보 중 가장 점수가 높은 조합 고르기
-    let cands = [''];
-    finals.forEach(alts => { cands = cands.flatMap(c => alts.map(a => (c + ' ' + a).trim())).slice(0, 9); });
-    if (!finals.length && interim) cands = [interim];
-    if (!cands[0]) { $('#prRes').hidden = true; return; }
-    let best = null;
-    cands.forEach(c => { const res = compare(cur().t, c); if (!best || res.score > best.score) best = { ...res, heard: c }; });
-    const x = cur(); x.best = Math.max(x.best ?? 0, best.score); save(db);
-    renderPr(best);
-    $('#prScore').textContent = best.score + '점'; $('#prScore').style.color = best.score >= 85 ? 'var(--ok)' : best.score >= 60 ? 'var(--warn)' : 'var(--bad)';
-    $('#prHeard').textContent = best.heard;
-    const miss = best.disp.filter((w, k) => !best.okDisp[k]);
-    $('#prTip').textContent = best.score === 100 ? '완벽해요!' : miss.length ? '빨간 단어를 다시 들어 보세요: ' + miss.slice(0, 4).join(', ') : '';
-  };
-  try { r.start(); } catch (e) { srOn = null; setSt(st, '음성 인식을 시작하지 못했어요. 다시 눌러 주세요.', 'err'); }
+  r.onend = () => finishSr(s);
+  // 너무 오래 들으면 알아서 멈추기 (문장 길이에 맞춰)
+  const words = cur().t.split(/\s+/).length;
+  s.timers.push(setTimeout(() => { if (!s.done) { try { r.stop(); } catch {} s.timers.push(setTimeout(() => finishSr(s), 1200)); } }, Math.min(30000, 6000 + words * 700)));
+  try { r.start(); }
+  catch (e) { s.err = 'start'; finishSr(s); setSt(st, '음성 인식을 시작하지 못했어요. 잠시 뒤 다시 눌러 주세요.', 'err'); }
 };
+// 다른 문장으로 넘어가면 듣던 것은 취소
+const cancelSr = () => { if (sr) { const s = sr; s.finals = []; s.interim = ''; s.err = 'cancel'; finishSr(s); } };
+['#prPrev', '#prNext', '#prPlay', '#prSlow', '#prLoop'].forEach(q => $(q).addEventListener('click', cancelSr, true));
+$('#prList').addEventListener('click', cancelSr, true);
 
 route();
 }
